@@ -2872,16 +2872,17 @@ variable still has its old value when the watcher runs."
           (if (and sync init-buffer)
               ;; copy from `url-retrieve-synchronously'
               (catch 'pdd-done
-                (when-let* ((redirect-buffer (buffer-local-value 'url-redirect-buffer init-buffer)))
-                  (unless (eq redirect-buffer init-buffer)
-                    (let (kill-buffer-query-functions)
-                      (kill-buffer init-buffer))
-                    (setq init-buffer redirect-buffer)))
-                (when-let* ((proc (get-buffer-process init-buffer)))
-                  (when (memq (process-status proc) '(closed exit signal failed))
-                    (unless final-buffer
-                      (throw 'pdd-done 'exception))))
-                (while (and (process-live-p init-process) (not abort-flag) (not final-buffer))
+                (while (and (not abort-flag) (not final-buffer))
+                  (when-let* ((redirect-buffer (buffer-local-value 'url-redirect-buffer init-buffer)))
+                    (unless (eq redirect-buffer init-buffer)
+                      (let (kill-buffer-query-functions)
+                        (kill-buffer init-buffer))
+                      (setq init-buffer redirect-buffer
+                            init-process (get-buffer-process init-buffer))))
+                  (when-let* ((proc (get-buffer-process init-buffer)))
+                    (when (memq (process-status proc) '(closed exit signal failed))
+                      (unless final-buffer
+                        (throw 'pdd-done 'exception))))
                   (accept-process-output nil 0.05))
                 (if (eq (car-safe final-data) :error)
                     (signal 'user-error (cdr final-data))
