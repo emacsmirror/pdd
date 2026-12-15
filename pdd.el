@@ -2221,10 +2221,11 @@ Otherwise, delete only the item."
 (cl-defmethod pdd-transform-req-peek ((request pdd-http-request))
   "Construct the :peek callback handler for REQUEST."
   (with-slots (peek fail abort-flag) request
-    (let ((peek1 peek))
-      (setf peek
-            (lambda ()
-              (when (functionp peek1)
+    (setf peek (and (functionp peek) peek))
+    (when peek
+      (let ((peek1 peek))
+        (setf peek
+              (lambda ()
                 (if abort-flag
                     (pdd-log 'peek "skip peek (aborted).")
                   (with-slots (abort-flag fail) request
@@ -2720,14 +2721,36 @@ ARGS should a request instances or keywords to build the request."
            (setf abort-flag 'conn)
            `(http "Response empty content, maybe something error" 417)))))
 
+(defun pdd-url--set-peek (buffer filter)
+  "Install peek FILTER in BUFFER."
+  (with-current-buffer buffer
+    (setq pdd-url-extra-filter filter)
+    (add-hook 'after-change-functions #'pdd-url-http-extra-filter nil t)))
+
+(defun pdd-url--migrate-peek (source target)
+  "Move the peek filter from SOURCE buffer to TARGET buffer."
+  (when (and (not (eq source target))
+             (buffer-live-p source) (buffer-live-p target))
+    (with-current-buffer source
+      (when pdd-url-extra-filter
+        (let ((filter pdd-url-extra-filter))
+          (pdd-url--set-peek target filter)
+          (setq pdd-url-extra-filter nil)
+          (remove-hook 'after-change-functions #'pdd-url-http-extra-filter t))))))
+
+(defun pdd-url--watch-redirect-buffer (_symbol newval operation where)
+  "Migrate peek when `url-redirect-buffer' is set in a request buffer.
+Emacs 31 defers killing the old buffer, so do this eagerly instead of
+waiting for `kill-buffer-hook'.  NEWVAL is the target because the
+variable still has its old value when the watcher runs."
+  (when (eq operation 'set)
+    (pdd-url--migrate-peek where newval)))
+
+(add-variable-watcher 'url-redirect-buffer #'pdd-url--watch-redirect-buffer)
+
 (defun pdd-url-migrate-status-to-redirect ()
-  "Try to migrate the hooks and status to the redirect buffer."
-  (when (and pdd-url-extra-filter url-redirect-buffer (buffer-live-p url-redirect-buffer))
-    (let ((filter pdd-url-extra-filter))
-      (with-current-buffer url-redirect-buffer
-        (setq pdd-url-extra-filter filter)
-        (add-hook 'after-change-functions #'pdd-url-http-extra-filter nil t)
-        (add-hook 'kill-buffer-hook #'pdd-url-migrate-status-to-redirect nil t)))))
+  "Migrate the peek filter from the current buffer to the redirect buffer."
+  (pdd-url--migrate-peek (current-buffer) (bound-and-true-p url-redirect-buffer)))
 
 (defun pdd-url-http-extra-filter (beg end len)
   "Call `pdd-url-extra-filter'. BEG, END and LEN see `after-change-functions'."
@@ -2802,7 +2825,6 @@ ARGS should a request instances or keywords to build the request."
                                  (ignore-errors (cancel-timer pdd-url-timeout-timer))
                                  (setq final-buffer (current-buffer))
                                  (remove-hook 'after-change-functions #'pdd-url-http-extra-filter t)
-                                 (remove-hook 'kill-buffer-hook #'pdd-url-migrate-status-to-redirect)
                                  (pdd-log 'url-backend "URL-CALLBACK! flag: %s" abort-flag)
                                  (if abort-flag
                                      (pdd-log 'url-backend "skip done (aborted or timeout).")
@@ -2844,12 +2866,9 @@ ARGS should a request instances or keywords to build the request."
                 (with-current-buffer init-buffer
                   (add-hook 'before-change-functions #'pdd-url-cancel-timeout-timer nil t)
                   (setq pdd-url-timeout-timer (run-at-time timeout nil timer-callback)))))
-            ;; :peek support via hook
+            ;; :peek support
             (when peek
-              (with-current-buffer init-buffer
-                (setq pdd-url-extra-filter peek)
-                (add-hook 'after-change-functions #'pdd-url-http-extra-filter nil t)
-                (add-hook 'kill-buffer-hook #'pdd-url-migrate-status-to-redirect nil t))))
+              (pdd-url--set-peek init-buffer peek)))
           (if (and sync init-buffer)
               ;; copy from `url-retrieve-synchronously'
               (catch 'pdd-done
